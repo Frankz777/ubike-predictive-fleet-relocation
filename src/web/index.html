@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>YouBike 預測性調度與動態定價模擬沙盒</title>
+    <!-- Google Fonts: Outfit -->
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;700&display=swap" rel="stylesheet">
+    <!-- Leaflet.js CSS -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
+    <link rel="stylesheet" href="css/style.css">
+</head>
+<body class="dark-mode">
+    <div class="app-container">
+        <!-- Header -->
+        <header class="app-header">
+            <div class="logo-area">
+                <span class="logo-icon">🚲</span>
+                <h1>YouBike <span>調度與定價模擬沙盒</span></h1>
+            </div>
+            <div class="simulation-status">
+                <div class="status-card">
+                    <span class="label">模擬時間</span>
+                    <span id="sim-time" class="value">未開始</span>
+                </div>
+                <div class="status-card">
+                    <span class="label">天氣狀況</span>
+                    <span id="sim-weather" class="value">☀️ 28.0°C</span>
+                </div>
+                <div class="status-card">
+                    <span class="label">日期類型</span>
+                    <span id="sim-day-type" class="value badge-workday">工作日</span>
+                </div>
+            </div>
+        </header>
+
+        <!-- Main Content -->
+        <main class="app-main">
+            <!-- Sidebar Controls -->
+            <section class="control-panel glass-panel">
+                <h2 class="section-title">控制面板</h2>
+                
+                <div class="control-group">
+                    <label for="strategy-select">調度策略</label>
+                    <select id="strategy-select">
+                        <option value="BASELINE">Baseline (無動作)</option>
+                        <option value="RELOCATION">Strategy A (純發財車調度)</option>
+                        <option value="PRICING">Strategy B (純用戶動態定價)</option>
+                        <option value="COMBINED" selected>Combined (車隊調度 + 動態定價)</option>
+                    </select>
+                </div>
+
+                <div class="control-group">
+                    <label for="fleet-size-range">調度車隊數量: <span id="fleet-size-val">3</span> 台</label>
+                    <input type="range" id="fleet-size-range" min="0" max="10" value="3" step="1">
+                </div>
+
+                <hr class="divider">
+                
+                <h3 class="subsection-title">天氣微調</h3>
+                <div class="control-row">
+                    <div class="toggle-group">
+                        <label class="switch">
+                            <input type="checkbox" id="rainy-toggle">
+                            <span class="slider round"></span>
+                        </label>
+                        <span>模擬下雨 (借車率降 75%)</span>
+                    </div>
+                </div>
+                
+                <div class="control-group">
+                    <label for="temp-range">模擬氣溫: <span id="temp-val">28.0</span>°C</label>
+                    <input type="range" id="temp-range" min="10" max="38" value="28" step="1">
+                </div>
+
+                <hr class="divider">
+
+                <div class="action-buttons">
+                    <button id="btn-start" class="btn btn-primary">🔄 初始化模擬</button>
+                    <button id="btn-step" class="btn btn-secondary" disabled>⏯️ 單步前進 (15分)</button>
+                    <button id="btn-auto" class="btn btn-accent" disabled>▶️ 自動播放</button>
+                </div>
+
+                <div class="speed-control-group">
+                    <label for="speed-select">播放速度</label>
+                    <select id="speed-select">
+                        <option value="1000">慢 (1秒/步)</option>
+                        <option value="500" selected>中 (0.5秒/步)</option>
+                        <option value="100">快 (0.1秒/步)</option>
+                    </select>
+                </div>
+
+                <hr class="divider">
+
+                <!-- Tutorial Card -->
+                <div class="tutorial-card">
+                    <h4>💡 快速上手指南</h4>
+                    <p>這是一個<strong>台北大安區 YouBike 模擬沙盒</strong>：</p>
+                    <ol>
+                        <li>點擊 <strong>「初始化模擬」</strong>，初始時間已為您設定在週一早上 <strong>07:00</strong>（通勤尖峰前夕）。</li>
+                        <li>點擊 <strong>「自動播放」</strong> 讓時間滾動（每步前進 15 分鐘）。</li>
+                        <li><strong>觀察通勤尖峰 (08:00 - 09:00)</strong>：
+                            <ul>
+                                <li><strong>捷運科技大樓站</strong>等工作區會迅速湧入還車，變成<strong>藍色 (爆滿)</strong>。</li>
+                                <li><strong>宿舍與住宅區</strong>的車會被借光，變成<strong>紅色 (缺車)</strong>。</li>
+                            </ul>
+                        </li>
+                        <li><strong>發財車調度</strong>：紫色小點會自動前往藍色站點載走車子，並送到紅色缺車站。</li>
+                        <li><strong>動態定價</strong>：點擊地圖上的站點，可以看到缺車站點會提供還車獎勵金 (如 $5)，吸引虛擬用戶自行將車騎過去。</li>
+                    </ol>
+                </div>
+            </section>
+
+            <!-- Map View Area -->
+            <section class="map-container glass-panel">
+                <div id="map"></div>
+                <!-- Map Legend -->
+                <div class="map-legend">
+                    <h4>站點車輛飽和度</h4>
+                    <div class="legend-row">
+                        <span class="legend-dot empty"></span><span>極度缺車 (< 15%)</span>
+                    </div>
+                    <div class="legend-row">
+                        <span class="legend-dot low"></span><span>車輛偏低 (15% - 40%)</span>
+                    </div>
+                    <div class="legend-row">
+                        <span class="legend-dot normal"></span><span>分佈均勻 (40% - 70%)</span>
+                    </div>
+                    <div class="legend-row">
+                        <span class="legend-dot high"></span><span>位子偏少 (70% - 90%)</span>
+                    </div>
+                    <div class="legend-row">
+                        <span class="legend-dot full"></span><span>車位爆滿 (> 90%)</span>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Real-time Stats Dashboard -->
+            <section class="stats-panel glass-panel">
+                <h2 class="section-title">營運指標 Dashboard</h2>
+                
+                <!-- Metric Cards -->
+                <div class="metrics-grid">
+                    <div class="metric-card gold">
+                        <span class="m-label">累積淨營收</span>
+                        <span id="m-net-rev" class="m-value">$0</span>
+                    </div>
+                    <div class="metric-card">
+                        <span class="m-label">總借車次數</span>
+                        <span id="m-borrows" class="m-value">0</span>
+                    </div>
+                    <div class="metric-card warning">
+                        <span class="m-label">借車失敗 (缺車)</span>
+                        <span id="m-stockouts" class="m-value">0</span>
+                    </div>
+                    <div class="metric-card danger">
+                        <span class="m-label">還車失敗 (滿位)</span>
+                        <span id="m-overflows" class="m-value">0</span>
+                    </div>
+                </div>
+
+                <!-- Live stats charts -->
+                <div class="charts-area">
+                    <div class="chart-container">
+                        <h3>服務水準 (Service Level)</h3>
+                        <div class="service-level-progress">
+                            <svg class="progress-ring" width="120" height="120">
+                                <circle class="progress-ring__circle-bg" stroke="#1f293d" stroke-width="8" fill="transparent" r="50" cx="60" cy="60"/>
+                                <circle id="service-level-ring" class="progress-ring__circle" stroke="url(#gradient-cyan)" stroke-width="8" fill="transparent" r="50" cx="60" cy="60"/>
+                                <defs>
+                                    <linearGradient id="gradient-cyan" x1="0%" y1="0%" x2="100%" y2="100%">
+                                        <stop offset="0%" stop-color="#00f2fe" />
+                                        <stop offset="100%" stop-color="#4facfe" />
+                                    </linearGradient>
+                                </defs>
+                            </svg>
+                            <span id="service-level-val" class="progress-val">100%</span>
+                        </div>
+                    </div>
+                    <div class="chart-container flex-grow">
+                        <h3>財務成本細目</h3>
+                        <table class="financial-table">
+                            <tr>
+                                <td>🚲 用戶租金收入</td>
+                                <td id="fin-income" class="text-right text-success">$0</td>
+                            </tr>
+                            <tr>
+                                <td>🚚 發財車調度成本</td>
+                                <td id="fin-dispatch" class="text-right text-danger">$0</td>
+                            </tr>
+                            <tr>
+                                <td>🎁 動態定價還車獎勵</td>
+                                <td id="fin-reward" class="text-right text-danger">$0</td>
+                            </tr>
+                        </table>
+                    </div>
+                </div>
+            </section>
+        </main>
+    </div>
+
+    <!-- Leaflet.js -->
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+    <script src="js/app.js"></script>
+</body>
+</html>

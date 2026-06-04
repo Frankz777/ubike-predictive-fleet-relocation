@@ -1,0 +1,20 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Environments
+.venv/
+venv/
+ENV/
+env/
+
+# Data files (Exclude large generated datasets and pickles)
+data/historical_trips.csv
+data/predictor.pkl
+data.json
+*.log
+
+# OS metadata
+.DS_Store
+Thumbs.db
