@@ -89,11 +89,28 @@ def generate_synthetic_data(stations, days=14, output_dir="data"):
         name = s["name"]
         # Classification heuristics based on names
         if any(keyword in name for keyword in ["捷運", "科技大學", "國北教大", "師範大學", "體育館", "科大"]):
-            station_types[s["sno"]] = "Work" # High arrivals in morning, high departures in evening
+            station_types[s["sno"]] = "Work"
         elif any(keyword in name for keyword in ["公園", "市場", "社區", "住宅", "宿舍"]):
-            station_types[s["sno"]] = "Residential" # High departures in morning, high arrivals in evening
+            station_types[s["sno"]] = "Residential"
         else:
             station_types[s["sno"]] = "General"
+            
+    # Precompute arrays for speed
+    lat = np.array([s["lat"] for s in stations])
+    lng = np.array([s["lng"] for s in stations])
+    capacity = np.array([s["capacity"] for s in stations])
+    
+    # Calculate distance matrix (1533 x 1533)
+    print("Precomputing distance matrix...")
+    lat_diff = lat[:, np.newaxis] - lat[np.newaxis, :]
+    lng_diff = lng[:, np.newaxis] - lng[np.newaxis, :]
+    dist_matrix = np.sqrt(lat_diff**2 + lng_diff**2)
+    dist_factor = np.exp(-dist_matrix * 100)
+    np.fill_diagonal(dist_factor, 0.0) # No self-loops
+    
+    # Destination classification indicators
+    dest_is_work = np.array([1 if station_types[s["sno"]] == "Work" else 0 for s in stations])
+    dest_is_residential = np.array([1 if station_types[s["sno"]] == "Residential" else 0 for s in stations])
             
     # 2. Generate Weather calendar
     start_date = datetime(2026, 5, 1) # Generate historical data from May 1, 2026
@@ -104,7 +121,7 @@ def generate_synthetic_data(stations, days=14, output_dir="data"):
         
         # Weather simulation: 25% chance of rain
         is_rainy = 1 if random.random() < 0.25 else 0
-        temp = round(random.normalvariate(28.0, 3.0), 1) # Hot summer in Taipei (May)
+        temp = round(random.normalvariate(28.0, 3.0), 1)
         weather_records.append({
             "date": date_str,
             "is_rainy": is_rainy,
@@ -130,25 +147,20 @@ def generate_synthetic_data(stations, days=14, output_dir="data"):
         if is_weekend:
             base_multiplier *= 0.7
         if is_rainy:
-            base_multiplier *= 0.25 # 75% reduction on rainy days
+            base_multiplier *= 0.25
             
         # Hourly activity weights
-        # Weekday: peak commuter hours
-        # Weekend: spread during afternoon
         hourly_weights = []
         for hour in range(24):
             if is_weekend:
-                # Leisure profile
-                weight = np.exp(-((hour - 15) ** 2) / 18) # peak around 3 PM
+                weight = np.exp(-((hour - 15) ** 2) / 18)
             else:
-                # Commuter double peak profile
                 weight = 0.15 + np.exp(-((hour - 8.5) ** 2) / 1.5) + np.exp(-((hour - 18) ** 2) / 2.0)
             hourly_weights.append(weight)
             
-        # Normalize weights
         hourly_weights = np.array(hourly_weights) / sum(hourly_weights)
         
-        # Total target trips for the day (scaled by number of stations)
+        # Scale daily target trips
         daily_target_trips = int(len(stations) * 30 * base_multiplier)
         
         for hour in range(24):
@@ -156,79 +168,77 @@ def generate_synthetic_data(stations, days=14, output_dir="data"):
             if hour_trips_count <= 0:
                 continue
                 
-            for _ in range(hour_trips_count):
-                # Choose start station
-                # Residential stations have higher outgoing weights in the morning, lower in the evening
-                # Work stations have the opposite
-                start_probs = []
-                for s in stations:
-                    sno = s["sno"]
-                    stype = station_types[sno]
-                    cap = s["capacity"]
+            # Compute start probabilities
+            start_probs = capacity.copy().astype(float)
+            if not is_weekend:
+                if 7 <= hour <= 9:
+                    for idx, s in enumerate(stations):
+                        stype = station_types[s["sno"]]
+                        if stype == "Residential":
+                            start_probs[idx] *= 4.0
+                        elif stype == "Work":
+                            start_probs[idx] *= 0.3
+                elif 17 <= hour <= 19:
+                    for idx, s in enumerate(stations):
+                        stype = station_types[s["sno"]]
+                        if stype == "Residential":
+                            start_probs[idx] *= 0.3
+                        elif stype == "Work":
+                            start_probs[idx] *= 4.0
+            
+            start_probs /= start_probs.sum()
+            
+            # Select start station indices in bulk
+            start_indices = np.random.choice(len(stations), size=hour_trips_count, p=start_probs)
+            
+            # Compute direction matching factors for destinations
+            direction_factor = np.ones(len(stations))
+            if not is_weekend:
+                if 7 <= hour <= 9:
+                    direction_factor = np.where(dest_is_work == 1, 3.0, 1.0)
+                elif 17 <= hour <= 19:
+                    direction_factor = np.where(dest_is_residential == 1, 3.0, 1.0)
+            
+            # Precompute destination probability matrix for this hour (shape: 1533 x 1533)
+            dest_probs_matrix = (capacity * direction_factor)[np.newaxis, :] * dist_factor
+            row_sums = dest_probs_matrix.sum(axis=1, keepdims=True)
+            dest_probs_matrix = np.where(row_sums > 0, dest_probs_matrix / row_sums, 0.0)
+            
+            # Group by start index to select destinations in bulk per starting station
+            start_counts = np.bincount(start_indices, minlength=len(stations))
+            
+            for start_idx, count in enumerate(start_counts):
+                if count <= 0:
+                    continue
                     
-                    prob = cap # baseline probability proportional to station capacity
-                    if not is_weekend:
-                        if stype == "Residential" and 7 <= hour <= 9:
-                            prob *= 4.0 # Morning rush: leaving home
-                        elif stype == "Work" and 17 <= hour <= 19:
-                            prob *= 4.0 # Evening rush: leaving work
-                        elif stype == "Residential" and 17 <= hour <= 19:
-                            prob *= 0.3 # Quiet at home
-                        elif stype == "Work" and 7 <= hour <= 9:
-                            prob *= 0.3 # Quiet at office
-                    start_probs.append(prob)
-                
-                # Normalize start probabilities
-                start_probs = np.array(start_probs) / sum(start_probs)
-                start_idx = np.random.choice(len(stations), p=start_probs)
+                p = dest_probs_matrix[start_idx]
+                if p.sum() <= 0:
+                    p = np.ones(len(stations))
+                    p[start_idx] = 0.0
+                    p /= p.sum()
+                    
+                dest_indices = np.random.choice(len(stations), size=count, p=p)
                 start_station = stations[start_idx]
                 
-                # Choose destination station (prefer nearby stations, or stations matching travel direction)
-                dest_probs = []
-                for idx, s in enumerate(stations):
-                    if idx == start_idx:
-                        dest_probs.append(0.0) # No zero-distance trips
-                        continue
-                        
-                    # Calculate distance penalty
-                    dist = np.sqrt((s["lat"] - start_station["lat"])**2 + (s["lng"] - start_station["lng"])**2)
-                    dist_factor = np.exp(-dist * 100) # Prefer closer stations
+                for j in range(count):
+                    dest_station = stations[dest_indices[j]]
+                    minutes_offset = random.randint(0, 59)
+                    seconds_offset = random.randint(0, 59)
+                    start_time = current_date.replace(hour=hour, minute=minutes_offset, second=seconds_offset)
                     
-                    stype = s["name"]
-                    sno = s["sno"]
-                    dest_stype = station_types[sno]
+                    duration = int(np.random.lognormal(mean=2.4, sigma=0.5))
+                    duration = max(2, min(duration, 90))
+                    end_time = start_time + timedelta(minutes=duration)
                     
-                    # Direction matching
-                    direction_factor = 1.0
-                    if not is_weekend:
-                        if dest_stype == "Work" and 7 <= hour <= 9:
-                            direction_factor = 3.0 # Morning rush: heading to work
-                        elif dest_stype == "Residential" and 17 <= hour <= 19:
-                            direction_factor = 3.0 # Evening rush: heading home
-                            
-                    dest_probs.append(s["capacity"] * dist_factor * direction_factor)
-                
-                dest_probs = np.array(dest_probs) / sum(dest_probs)
-                dest_idx = np.random.choice(len(stations), p=dest_probs)
-                dest_station = stations[dest_idx]
-                
-                # Generate minutes and timestamps
-                minutes_offset = random.randint(0, 59)
-                seconds_offset = random.randint(0, 59)
-                start_time = current_date.replace(hour=hour, minute=minutes_offset, second=seconds_offset)
-                
-                # Trip duration (lognormal distribution centered around 12 minutes)
-                duration = int(np.random.lognormal(mean=2.4, sigma=0.5))
-                duration = max(2, min(duration, 90)) # Limit trip durations between 2 and 90 minutes
-                end_time = start_time + timedelta(minutes=duration)
-                
-                trips.append({
-                    "start_time": start_time.strftime("%Y-%m-%d %H:%M:%S"),
-                    "end_time": end_time.strftime("%Y-%m-%d %H:%M:%S"),
-                    "start_sno": start_station["sno"],
-                    "end_sno": dest_station["sno"],
-                    "duration": duration
-                })
+                    trips.append({
+                        "start_time": start_time.strftime("%Y-%m-%d %H:%M:%S"),
+                        "end_time": end_time.strftime("%Y-%m-%d %H:%M:%S"),
+                        "start_sno": start_station["sno"],
+                        "end_sno": dest_station["sno"],
+                        "duration": duration
+                    })
+                    
+        print(f"Generated day {d+1}/{days}...")
                 
     trips_df = pd.DataFrame(trips)
     trips_df.to_csv(os.path.join(output_dir, "historical_trips.csv"), index=False)
@@ -236,13 +246,21 @@ def generate_synthetic_data(stations, days=14, output_dir="data"):
     
 if __name__ == "__main__":
     import sys
-    json_file = "data.json"
-    if len(sys.argv) > 1:
-        json_file = sys.argv[1]
-    
-    if not os.path.exists(json_file):
-        print(f"Error: {json_file} does not exist.")
-        sys.exit(1)
+    stations_json = os.path.join("data", "stations.json")
+    if os.path.exists(stations_json):
+        print(f"Loading stations directly from {stations_json}")
+        with open(stations_json, "r", encoding="utf-8") as f:
+            stations = json.load(f)
+    else:
+        json_file = "data.json"
+        if len(sys.argv) > 1:
+            json_file = sys.argv[1]
         
-    stations = load_and_parse_stations(json_file)
-    generate_synthetic_data(stations, days=21) # Generate 3 weeks of historical training data
+        if not os.path.exists(json_file):
+            print(f"Error: {json_file} does not exist.")
+            sys.exit(1)
+            
+        stations = load_and_parse_stations(json_file)
+        
+    # Generate 14 days of historical training data to keep it efficient but comprehensive
+    generate_synthetic_data(stations, days=14)

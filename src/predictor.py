@@ -51,13 +51,25 @@ class YouBikePredictor:
         df['date'] = df['time'].dt.strftime('%Y-%m-%d')
         df = df.merge(weather, on='date', how='left')
         
-        # Add station features
-        df = df.merge(stations[['sno', 'lat', 'lng', 'capacity']], on='sno', how='left')
+        # Add station features including name and area (district)
+        df = df.merge(stations[['sno', 'name', 'area', 'lat', 'lng', 'capacity']], on='sno', how='left')
         
         # Time-based features
         df['hour'] = df['time'].dt.hour
         df['day_of_week'] = df['time'].dt.dayofweek
         df['is_weekend'] = (df['day_of_week'] >= 5).astype(int)
+        
+        # Extra ML features
+        df['is_rush_hour'] = (((df['hour'] >= 7) & (df['hour'] <= 9)) | ((df['hour'] >= 17) & (df['hour'] <= 19))) & (df['is_weekend'] == 0)
+        df['is_rush_hour'] = df['is_rush_hour'].astype(int)
+        
+        df['is_near_mrt'] = df['name'].fillna('').str.contains('捷運').astype(int)
+        df['is_near_school'] = df['name'].fillna('').str.contains('國小|國中|高中|大學|科大|學校').astype(int)
+        
+        df['area'] = df['area'].fillna('未知').astype(str)
+        unique_areas = sorted(df['area'].unique())
+        self.area_mapping = {area: idx for idx, area in enumerate(unique_areas)}
+        df['area_code'] = df['area'].map(self.area_mapping)
         
         # Compute historical baseline stats (target encoding) for each station by hour & weekday/weekend
         print("Computing station historical averages...")
@@ -101,6 +113,7 @@ class YouBikePredictor:
         # Define features and target
         feature_cols = [
             'lat', 'lng', 'capacity', 'hour', 'day_of_week', 'is_weekend',
+            'is_rush_hour', 'is_near_mrt', 'is_near_school', 'area_code',
             'is_rainy', 'temp', 'hist_mean_flow', 'hist_std_flow',
             'lag_1h', 'lag_2h', 'lag_24h'
         ]
@@ -135,7 +148,8 @@ class YouBikePredictor:
         with open(filepath, 'wb') as f:
             pickle.dump({
                 'model': self.model,
-                'station_stats': self.station_stats
+                'station_stats': self.station_stats,
+                'area_mapping': self.area_mapping
             }, f)
         print(f"Saved predictor object to {filepath}")
         
@@ -144,6 +158,7 @@ class YouBikePredictor:
             data = pickle.load(f)
             self.model = data['model']
             self.station_stats = data['station_stats']
+            self.area_mapping = data.get('area_mapping', {})
         print(f"Loaded predictor object from {filepath}")
         
     def predict_next_hours(self, station_meta, current_time, weather_info, recent_flows_1h, recent_flows_2h, recent_flows_24h):
@@ -160,6 +175,18 @@ class YouBikePredictor:
         hist_mean = stats['mean']
         hist_std = stats['std']
         
+        # Area code mapping
+        area = station_meta.get('area', '未知')
+        area_code = self.area_mapping.get(area, -1)
+        
+        # Proximity features
+        name = station_meta.get('name', '')
+        is_near_mrt = 1 if '捷運' in name else 0
+        is_near_school = 1 if any(kw in name for kw in ['國小', '國中', '高中', '大學', '科大', '學校']) else 0
+        
+        # Rush hour
+        is_rush_hour = 1 if (((hour >= 7 and hour <= 9) or (hour >= 17 and hour <= 19)) and is_weekend == 0) else 0
+        
         # Construct single feature vector
         features = pd.DataFrame([{
             'lat': station_meta['lat'],
@@ -168,6 +195,10 @@ class YouBikePredictor:
             'hour': hour,
             'day_of_week': day_of_week,
             'is_weekend': is_weekend,
+            'is_rush_hour': is_rush_hour,
+            'is_near_mrt': is_near_mrt,
+            'is_near_school': is_near_school,
+            'area_code': area_code,
             'is_rainy': weather_info['is_rainy'],
             'temp': weather_info['temp'],
             'hist_mean_flow': hist_mean,
@@ -178,6 +209,53 @@ class YouBikePredictor:
         }])
         
         return self.model.predict(features)[0]
+
+    def predict_all_stations(self, stations_meta, current_time, weather_info, recent_flows_1h, recent_flows_2h, recent_flows_24h):
+        """
+        Predict net flow for all stations in batch.
+        """
+        hour = current_time.hour
+        day_of_week = current_time.weekday()
+        is_weekend = 1 if day_of_week >= 5 else 0
+        is_rush_hour = 1 if (((hour >= 7 and hour <= 9) or (hour >= 17 and hour <= 19)) and is_weekend == 0) else 0
+        
+        rows = []
+        for s in stations_meta:
+            sno = str(s['sno'])
+            stats = self.station_stats.get((sno, hour, is_weekend), {'mean': 0.0, 'std': 0.0})
+            hist_mean = stats['mean']
+            hist_std = stats['std']
+            
+            area = s.get('area', '未知')
+            area_code = self.area_mapping.get(area, -1)
+            
+            name = s.get('name', '')
+            is_near_mrt = 1 if '捷運' in name else 0
+            is_near_school = 1 if any(kw in name for kw in ['國小', '國中', '高中', '大學', '科大', '學校']) else 0
+            
+            rows.append({
+                'lat': s['lat'],
+                'lng': s['lng'],
+                'capacity': s['capacity'],
+                'hour': hour,
+                'day_of_week': day_of_week,
+                'is_weekend': is_weekend,
+                'is_rush_hour': is_rush_hour,
+                'is_near_mrt': is_near_mrt,
+                'is_near_school': is_near_school,
+                'area_code': area_code,
+                'is_rainy': weather_info['is_rainy'],
+                'temp': weather_info['temp'],
+                'hist_mean_flow': hist_mean,
+                'hist_std_flow': hist_std,
+                'lag_1h': recent_flows_1h.get(sno, hist_mean),
+                'lag_2h': recent_flows_2h.get(sno, hist_mean),
+                'lag_24h': recent_flows_24h.get(sno, hist_mean)
+            })
+            
+        features = pd.DataFrame(rows)
+        preds = self.model.predict(features)
+        return {str(s['sno']): preds[i] for i, s in enumerate(stations_meta)}
 
 if __name__ == "__main__":
     predictor = YouBikePredictor()

@@ -8,6 +8,9 @@
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;700&display=swap" rel="stylesheet">
     <!-- Leaflet.js CSS -->
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
+    <!-- Leaflet.markercluster CSS -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.4.1/dist/MarkerCluster.css"/>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.4.1/dist/MarkerCluster.Default.css"/>
     <link rel="stylesheet" href="css/style.css">
 </head>
 <body class="dark-mode">
@@ -48,6 +51,32 @@
                         <option value="PRICING">Strategy B (純用戶動態定價)</option>
                         <option value="COMBINED" selected>Combined (車隊調度 + 動態定價)</option>
                     </select>
+                </div>
+
+                <div class="control-group">
+                    <label for="district-select">區域檢視</label>
+                    <select id="district-select">
+                        <option value="ALL">顯示全部新北市 (小站點標記)</option>
+                    </select>
+                </div>
+
+                <div class="control-row">
+                    <div class="toggle-group">
+                        <label class="switch">
+                            <input type="checkbox" id="cluster-toggle" checked>
+                            <span class="slider round"></span>
+                        </label>
+                        <span>啟用站點聚合 (Clustering)</span>
+                    </div>
+                </div>
+
+                <div class="control-group">
+                    <label for="station-search">搜尋站點</label>
+                    <div class="search-box-wrapper">
+                        <input type="text" id="station-search" placeholder="輸入站點名稱或編號..." autocomplete="off">
+                        <button id="btn-clear-search" class="btn-clear" type="button">✕</button>
+                        <div id="search-suggestions" class="search-suggestions"></div>
+                    </div>
                 </div>
 
                 <div class="control-group">
@@ -95,18 +124,18 @@
                 <!-- Tutorial Card -->
                 <div class="tutorial-card">
                     <h4>💡 快速上手指南</h4>
-                    <p>這是一個<strong>台北大安區 YouBike 模擬沙盒</strong>：</p>
+                    <p>這是一個<strong>新北市 YouBike 2.0 模擬沙盒</strong>：</p>
                     <ol>
                         <li>點擊 <strong>「初始化模擬」</strong>，初始時間已為您設定在週一早上 <strong>07:00</strong>（通勤尖峰前夕）。</li>
                         <li>點擊 <strong>「自動播放」</strong> 讓時間滾動（每步前進 15 分鐘）。</li>
                         <li><strong>觀察通勤尖峰 (08:00 - 09:00)</strong>：
                             <ul>
-                                <li><strong>捷運科技大樓站</strong>等工作區會迅速湧入還車，變成<strong>藍色 (爆滿)</strong>。</li>
-                                <li><strong>宿舍與住宅區</strong>的車會被借光，變成<strong>紅色 (缺車)</strong>。</li>
+                                <li><strong>捷運三重站</strong>等主要通勤樞紐會迅速湧入還車，變成<strong>藍色 (爆滿)</strong>。</li>
+                                <li><strong>住宅區/校園週邊</strong>的車會被借光，變成<strong>紅色 (缺車)</strong>。</li>
                             </ul>
                         </li>
-                        <li><strong>發財車調度</strong>：紫色小點會自動前往藍色站點載走車子，並送到紅色缺車站。</li>
-                        <li><strong>動態定價</strong>：點擊地圖上的站點，可以看到缺車站點會提供還車獎勵金 (如 $5)，吸引虛擬用戶自行將車騎過去。</li>
+                        <li><strong>主動式發財車調度</strong>：調度車隊會自動前往預測爆滿的站點載走車子，並送到預測缺車的站點。</li>
+                        <li><strong>動態定價引導</strong>：點擊地圖上的站點，可以看到缺車站點會提供還車獎勵金 (如 $5)，引導用戶騎行平衡車流。</li>
                     </ol>
                 </div>
             </section>
@@ -195,12 +224,21 @@
                         </table>
                     </div>
                 </div>
+                <hr class="divider">
+                <div class="alerts-container">
+                    <h3 class="subsection-title" style="margin-bottom: 10px;">⚠️ 即時監理警示看板</h3>
+                    <div id="alerts-board" class="alerts-board">
+                        <div class="alert-item system">監理平台初始化完成，等待啟動...</div>
+                    </div>
+                </div>
             </section>
         </main>
     </div>
 
     <!-- Leaflet.js -->
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+    <!-- Leaflet.markercluster JS -->
+    <script src="https://unpkg.com/leaflet.markercluster@1.4.1/dist/leaflet.markercluster.js"></script>
     <script src="js/app.js"></script>
 </body>
 </html>

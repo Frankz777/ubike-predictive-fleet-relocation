@@ -107,7 +107,8 @@ def step_simulation(config: StepConfig):
                 "distance_traveled": round(simulator_instance.metrics["distance_traveled"], 1)
             },
             "stations": stations_data,
-            "trucks": trucks_data
+            "trucks": trucks_data,
+            "alerts": simulator_instance.alerts
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))

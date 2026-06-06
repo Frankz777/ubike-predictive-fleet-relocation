@@ -1,8 +1,12 @@
 // Simulation Sandbox App Logic
 let map;
+let markerClusterGroup;
 let stationMarkers = {};
 let truckMarkers = [];
 let autoPlayInterval = null;
+let rawStationsData = [];
+let currentSelectedDistrict = "ALL";
+let lastSimulationState = null;
 let currentConfig = {
     strategy: "COMBINED",
     fleet_size: 3,
@@ -51,16 +55,51 @@ function setServiceLevel(percent) {
 
 // Map Initialization
 function initMap() {
-    // Initial center on Daan District (roughly around NTU / Technology Building station)
+    // Initial center on New Taipei City (Sanchong/Banqiao core area)
     map = L.map('map', {
         zoomControl: true,
         attributionControl: false
-    }).setView([25.022, 121.540], 15);
+    }).setView([25.06, 121.49], 12);
 
     // Dark Map Style (CartoDB Dark Matter)
     L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
         maxZoom: 20
     }).addTo(map);
+
+    // Initialize Marker Cluster Group with custom icon function representing average occupancy
+    markerClusterGroup = L.markerClusterGroup({
+        maxClusterRadius: 45,
+        showCoverageOnHover: false,
+        zoomToBoundsOnClick: true,
+        iconCreateFunction: function(cluster) {
+            const markers = cluster.getAllChildMarkers();
+            let totalBikes = 0;
+            let totalCapacity = 0;
+            
+            markers.forEach(m => {
+                const cap = m.options.capacity !== undefined ? m.options.capacity : 30;
+                const bk = m.options.bikes !== undefined ? m.options.bikes : Math.round(cap * 0.5);
+                totalCapacity += cap;
+                totalBikes += bk;
+            });
+            
+            const ratio = totalCapacity > 0 ? (totalBikes / totalCapacity) : 0.5;
+            let clusterClass = 'cluster-balanced';
+            if (ratio < 0.15) {
+                clusterClass = 'cluster-deficit';
+            } else if (ratio < 0.40) {
+                clusterClass = 'cluster-warning';
+            } else if (ratio > 0.90) {
+                clusterClass = 'cluster-surplus';
+            }
+            
+            return L.divIcon({
+                html: `<div><span>${markers.length}</span></div>`,
+                className: `marker-cluster ${clusterClass}`,
+                iconSize: L.point(40, 40)
+            });
+        }
+    });
 }
 
 // Fetch Stations metadata and draw placeholders
@@ -68,42 +107,93 @@ async function fetchAndRenderStations() {
     try {
         const res = await fetch("/api/stations");
         if (!res.ok) throw new Error("Failed to load stations list");
-        const stations = await res.json();
+        rawStationsData = await res.json();
         
-        // Clear previous markers
-        Object.values(stationMarkers).forEach(m => map.removeLayer(m));
-        stationMarkers = {};
-
-        stations.forEach(s => {
-            // Choose color based on initial capacity
-            const marker = L.circleMarker([s.lat, s.lng], {
-                radius: Math.max(5, s.capacity * 0.4),
-                fillColor: "#10b981", // default green
-                color: "#1e293b",
-                weight: 1,
-                opacity: 0.8,
-                fillOpacity: 0.7
-            }).addTo(map);
-
-            marker.bindPopup(`
-                <div class="popup-content">
-                    <h3>${s.name}</h3>
-                    <p>編號: ${s.sno}</p>
-                    <p>容量: ${s.capacity}</p>
-                </div>
-            `);
-
-            stationMarkers[s.sno] = marker;
-        });
-
-        // Center map to stations bounds
-        if (stations.length > 0) {
-            const group = L.featureGroup(Object.values(stationMarkers));
-            map.fitBounds(group.getBounds().pad(0.05));
+        // Dynamically populate district selector dropdown
+        const districtSelect = document.getElementById("district-select");
+        if (districtSelect) {
+            districtSelect.innerHTML = `<option value="ALL">顯示全部新北市 (小站點標記)</option>`;
+            const districts = [...new Set(rawStationsData.map(s => s.area))].filter(Boolean).sort();
+            districts.forEach(d => {
+                const opt = document.createElement("option");
+                opt.value = d;
+                opt.textContent = `${d} (${rawStationsData.filter(s => s.area === d).length} 站)`;
+                districtSelect.appendChild(opt);
+            });
         }
+        
+        drawStationMarkers();
     } catch (e) {
         console.error(e);
         alert("無法讀取站點配置資訊，請先生成歷史數據！");
+    }
+}
+
+function drawStationMarkers() {
+    // Clear previous markers & cluster layers
+    if (markerClusterGroup) {
+        markerClusterGroup.clearLayers();
+        map.removeLayer(markerClusterGroup);
+    }
+    Object.values(stationMarkers).forEach(m => map.removeLayer(m));
+    stationMarkers = {};
+
+    const isAll = currentSelectedDistrict === "ALL";
+    const clusterToggle = document.getElementById("cluster-toggle");
+    const isClusterEnabled = clusterToggle ? clusterToggle.checked : true;
+    const filtered = isAll ? rawStationsData : rawStationsData.filter(s => s.area === currentSelectedDistrict);
+    const markersToAdd = [];
+
+    filtered.forEach(s => {
+        // Use tiny markers when showing all stations to prevent clutter, and normal sized markers when zoomed to a district
+        const rad = isAll ? 2.5 : Math.max(4, s.capacity * 0.15 + 1);
+        
+        // Lookup last simulated status if available
+        let lastBikes = Math.round(s.capacity * 0.5);
+        if (lastSimulationState) {
+            const stState = lastSimulationState.stations.find(item => item.sno === s.sno);
+            if (stState) lastBikes = stState.bikes;
+        }
+
+        const marker = L.circleMarker([s.lat, s.lng], {
+            radius: rad,
+            fillColor: getOccupancyColor(lastBikes, s.capacity),
+            color: "#1e293b",
+            weight: isAll ? 0.5 : 1,
+            opacity: isAll ? 0.6 : 0.8,
+            fillOpacity: isAll ? 0.5 : 0.7,
+            // Custom properties for clustering and search
+            sno: s.sno,
+            capacity: s.capacity,
+            bikes: lastBikes
+        });
+
+        // Set rich popup contents initially
+        const predictedFlowText = "0.0";
+        marker.bindPopup(`
+            <div class="popup-content">
+                <h3>${s.name}</h3>
+                <p><b>現有車輛:</b> ${lastBikes} / ${s.capacity} 台</p>
+                <p><b>行政區:</b> ${s.area || '未分類'}</p>
+                <p><b>站點編號:</b> ${s.sno}</p>
+            </div>
+        `);
+
+        stationMarkers[s.sno] = marker;
+        markersToAdd.push(marker);
+    });
+
+    if (isAll && isClusterEnabled) {
+        markerClusterGroup.addLayers(markersToAdd);
+        map.addLayer(markerClusterGroup);
+    } else {
+        markersToAdd.forEach(m => m.addTo(map));
+    }
+
+    // Fit map view to the filtered bounds
+    if (filtered.length > 0) {
+        const group = L.featureGroup(markersToAdd);
+        map.fitBounds(group.getBounds().pad(0.05));
     }
 }
 
@@ -180,6 +270,7 @@ async function stepSim(minutes = 15) {
 
 // Update Dashboard UI
 function updateUI(state) {
+    lastSimulationState = state;
     // 1. Time & Weather
     simTimeEl.textContent = state.current_time;
     simWeatherEl.textContent = `${state.weather.is_rainy ? '🌧️ 雨天' : '☀️ 晴天'} ${state.weather.temp}°C`;
@@ -215,6 +306,10 @@ function updateUI(state) {
             const color = getOccupancyColor(s.bikes, s.capacity);
             marker.setStyle({ fillColor: color });
             
+            // Update custom option values so cluster icon gets correct data on refresh
+            marker.options.bikes = s.bikes;
+            marker.options.capacity = s.capacity;
+            
             // Pulse effects for empty/full stations
             if (s.bikes === 0 || s.bikes === s.capacity) {
                 marker.setStyle({ weight: 2, color: color });
@@ -235,6 +330,13 @@ function updateUI(state) {
             `);
         }
     });
+
+    // If marker clustering is active, refresh the clusters to recalculate colors
+    const clusterToggle = document.getElementById("cluster-toggle");
+    const isClusterEnabled = clusterToggle ? clusterToggle.checked : true;
+    if (currentSelectedDistrict === "ALL" && isClusterEnabled && markerClusterGroup) {
+        markerClusterGroup.refreshClusters();
+    }
 
     // 6. Update Truck markers
     // Clear previous truck markers
@@ -267,6 +369,29 @@ function updateUI(state) {
         
         truckMarkers.push(marker);
     });
+
+    // 7. Render Alerts
+    renderAlerts(state.alerts);
+}
+
+function renderAlerts(alerts) {
+    const board = document.getElementById("alerts-board");
+    if (!board) return;
+    
+    if (!alerts || alerts.length === 0) {
+        board.innerHTML = `<div class="alert-item system">運行良好，尚無警示事件...</div>`;
+        return;
+    }
+    
+    board.innerHTML = alerts.map(alert => `
+        <div class="alert-item ${alert.type}">
+            <strong>[${alert.time}] ${alert.station}</strong><br/>
+            ${alert.msg}
+        </div>
+    `).join('');
+    
+    // Auto scroll to bottom
+    board.scrollTop = board.scrollHeight;
 }
 
 // Auto Play handlers
@@ -317,6 +442,112 @@ fleetSizeRange.addEventListener("input", (e) => {
 tempRange.addEventListener("input", (e) => {
     tempVal.textContent = e.target.value;
 });
+
+const districtSelect = document.getElementById("district-select");
+districtSelect.addEventListener("change", (e) => {
+    currentSelectedDistrict = e.target.value;
+    drawStationMarkers();
+    if (lastSimulationState) {
+        updateUI(lastSimulationState);
+    }
+});
+
+// Cluster toggle listener
+const clusterToggleEl = document.getElementById("cluster-toggle");
+if (clusterToggleEl) {
+    clusterToggleEl.addEventListener("change", () => {
+        drawStationMarkers();
+        if (lastSimulationState) {
+            updateUI(lastSimulationState);
+        }
+    });
+}
+
+// Station Search implementation
+const stationSearchInput = document.getElementById("station-search");
+const btnClearSearch = document.getElementById("btn-clear-search");
+const searchSuggestions = document.getElementById("search-suggestions");
+
+if (stationSearchInput) {
+    stationSearchInput.addEventListener("input", (e) => {
+        const val = e.target.value.trim().toLowerCase();
+        if (!val) {
+            btnClearSearch.style.display = "none";
+            searchSuggestions.style.display = "none";
+            searchSuggestions.innerHTML = "";
+            return;
+        }
+
+        btnClearSearch.style.display = "flex";
+
+        // Filter stations matching name or sno
+        const matches = rawStationsData.filter(s => 
+            (s.name && s.name.toLowerCase().includes(val)) || 
+            (s.sno && s.sno.includes(val))
+        ).slice(0, 10); // Limit to top 10 results
+
+        if (matches.length === 0) {
+            searchSuggestions.innerHTML = `<div class="suggestion-item" style="cursor:default; justify-content:center; color:var(--text-secondary);">無符合的站點</div>`;
+        } else {
+            searchSuggestions.innerHTML = matches.map(s => `
+                <div class="suggestion-item" data-sno="${s.sno}">
+                    <span>${s.name}</span>
+                    <span class="sub">${s.sno} (${s.area || '未知'})</span>
+                </div>
+            `).join('');
+
+            // Bind click to suggestion items
+            searchSuggestions.querySelectorAll(".suggestion-item").forEach(item => {
+                item.addEventListener("click", () => {
+                    const sno = item.getAttribute("data-sno");
+                    selectAndFocusStation(sno);
+                });
+            });
+        }
+
+        searchSuggestions.style.display = "block";
+    });
+
+    // Close suggestions when clicking outside
+    document.addEventListener("click", (e) => {
+        if (!stationSearchInput.contains(e.target) && !searchSuggestions.contains(e.target)) {
+            searchSuggestions.style.display = "none";
+        }
+    });
+}
+
+if (btnClearSearch) {
+    btnClearSearch.addEventListener("click", () => {
+        stationSearchInput.value = "";
+        btnClearSearch.style.display = "none";
+        searchSuggestions.style.display = "none";
+        searchSuggestions.innerHTML = "";
+        map.closePopup();
+    });
+}
+
+function selectAndFocusStation(sno) {
+    const marker = stationMarkers[sno];
+    const sData = rawStationsData.find(s => s.sno === sno);
+    if (!marker || !sData) return;
+
+    stationSearchInput.value = sData.name;
+    searchSuggestions.style.display = "none";
+
+    const clusterToggle = document.getElementById("cluster-toggle");
+    const isClusterEnabled = clusterToggle ? clusterToggle.checked : true;
+
+    if (currentSelectedDistrict === "ALL" && isClusterEnabled && markerClusterGroup) {
+        // Zoom and show layer inside Marker Cluster Group
+        markerClusterGroup.zoomToShowLayer(marker, () => {
+            marker.openPopup();
+        });
+    } else {
+        // Direct map positioning
+        map.setView([sData.lat, sData.lng], 16);
+        marker.openPopup();
+    }
+}
 
 // Initialize on Load
 window.addEventListener("DOMContentLoaded", async () => {

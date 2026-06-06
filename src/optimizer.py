@@ -35,13 +35,14 @@ class FleetOptimizer:
             "return_reward": return_reward
         }
 
-    def generate_relocation_jobs(self, stations, predictions, current_bikes_dict, trucks):
+    def generate_relocation_jobs(self, stations, predictions, current_bikes_dict, trucks, strategy="RELOCATION"):
         """
         Generates relocation routes for idle trucks.
         stations: list of station dicts with lat, lng, capacity, etc.
         predictions: dict of predicted flows (sno -> float)
         current_bikes_dict: dict of current bikes (sno -> int)
         trucks: list of active truck dicts
+        strategy: simulation strategy ("RELOCATION" or "COMBINED")
         
         Returns:
             list of jobs assigned to trucks.
@@ -50,15 +51,20 @@ class FleetOptimizer:
         surplus_stations = []
         deficit_stations = []
         
+        # If COMBINED, we assume dynamic pricing absorbs 30% of the predicted flow gap
+        pricing_absorption = 0.7 if strategy == "COMBINED" else 1.0
+        
         for s in stations:
             sno = s["sno"]
             capacity = s["capacity"]
             curr = current_bikes_dict.get(sno, capacity // 2)
             pred_flow = predictions.get(sno, 0.0)
             
-            projected = curr + pred_flow
+            # Proactive prediction: remaining gap after pricing mitigation
+            projected = curr + (pred_flow * pricing_absorption)
             occupancy_proj = projected / max(1, capacity)
             
+            # If the remaining gap is still out of safety bounds, VRP handles it (Hard Compensation)
             if occupancy_proj < 0.2:
                 # Needs bikes
                 needed = int(capacity * 0.5 - projected)
