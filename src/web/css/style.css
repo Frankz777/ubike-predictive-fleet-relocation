@@ -416,6 +416,8 @@ input:checked + .slider:before {
 .metric-card.gold::before { background: var(--accent-gold); }
 .metric-card.warning::before { background: var(--accent-orange); }
 .metric-card.danger::before { background: var(--accent-red); }
+.metric-card.green::before { background: var(--accent-green); }
+.metric-card.gray::before { background: #6b7280; }
 
 .metric-card .m-label {
     font-size: 0.75rem;
@@ -430,6 +432,15 @@ input:checked + .slider:before {
 .metric-card.gold .m-value {
     color: var(--accent-gold);
     text-shadow: 0 0 10px rgba(251, 191, 36, 0.2);
+}
+
+.metric-card.green .m-value {
+    color: var(--accent-green);
+    text-shadow: 0 0 10px rgba(16, 185, 129, 0.2);
+}
+
+.metric-card.gray .m-value {
+    color: #e5e7eb;
 }
 
 .charts-area {
@@ -806,5 +817,137 @@ input:checked + .slider:before {
 .suggestion-item .sub {
     font-size: 0.7rem;
     color: var(--text-secondary);
+}
+
+/* Pulsing destination indicator */
+@keyframes target-pulse {
+    0% {
+        stroke-width: 2px;
+        stroke-opacity: 0.8;
+        fill-opacity: 0.4;
+        r: 8px;
+    }
+    50% {
+        stroke-width: 4px;
+        stroke-opacity: 1;
+        fill-opacity: 0.7;
+        r: 12px;
+    }
+    100% {
+        stroke-width: 2px;
+        stroke-opacity: 0.8;
+        fill-opacity: 0.4;
+        r: 8px;
+    }
+}
+
+.pulsing-target {
+    animation: target-pulse 1.8s infinite ease-in-out;
+    transform-origin: center;
+}
+
+/* Trucks Board Styles */
+.trucks-container {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+}
+
+.trucks-board {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-height: 220px;
+    overflow-y: auto;
+    scrollbar-width: thin;
+}
+
+.truck-card-idle {
+    padding: 10px;
+    background: rgba(255, 255, 255, 0.02);
+    border: 1px dashed var(--border-color);
+    border-radius: 8px;
+    font-size: 0.8rem;
+    color: var(--text-secondary);
+    text-align: center;
+}
+
+.truck-mission-card {
+    background: rgba(31, 41, 61, 0.45);
+    border: 1px solid var(--border-color);
+    border-radius: 10px;
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    cursor: pointer;
+    transition: all 0.2s ease;
+}
+
+.truck-mission-card:hover {
+    background: rgba(31, 41, 61, 0.7);
+    border-color: rgba(255, 255, 255, 0.15);
+    transform: translateY(-1px);
+}
+
+.truck-card-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+
+.truck-card-title {
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+.truck-badge {
+    font-size: 0.7rem;
+    padding: 2px 6px;
+    border-radius: 4px;
+    font-weight: 600;
+    text-transform: uppercase;
+}
+
+.truck-badge.idle {
+    background: rgba(139, 92, 246, 0.15);
+    color: #c084fc;
+    border: 1px solid rgba(139, 92, 246, 0.3);
+}
+
+.truck-badge.pick {
+    background: rgba(249, 115, 22, 0.15);
+    color: #ffaa44;
+    border: 1px solid rgba(249, 115, 22, 0.3);
+}
+
+.truck-badge.drop {
+    background: rgba(6, 182, 212, 0.15);
+    color: #22d3ee;
+    border: 1px solid rgba(6, 182, 212, 0.3);
+}
+
+.truck-card-detail {
+    font-size: 0.75rem;
+    color: var(--text-secondary);
+    display: flex;
+    justify-content: space-between;
+}
+
+.truck-card-destination {
+    font-size: 0.75rem;
+    color: var(--text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    border-top: 1px solid rgba(255, 255, 255, 0.05);
+    padding-top: 4px;
+    margin-top: 2px;
+}
+
+.truck-card-destination span {
+    color: var(--text-primary);
+    font-weight: 500;
 }
 

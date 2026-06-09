@@ -186,6 +186,14 @@
                         <span class="m-label">還車失敗 (滿位)</span>
                         <span id="m-overflows" class="m-value">0</span>
                     </div>
+                    <div class="metric-card green">
+                        <span class="m-label">🍃 ESG 累積減碳量</span>
+                        <span id="m-co2-saved" class="m-value">0.0 kg</span>
+                    </div>
+                    <div class="metric-card gray">
+                        <span class="m-label">🚚 額外調度碳排</span>
+                        <span id="m-co2-emitted" class="m-value">0.0 kg</span>
+                    </div>
                 </div>
 
                 <!-- Live stats charts -->
@@ -222,6 +230,13 @@
                                 <td id="fin-reward" class="text-right text-danger">$0</td>
                             </tr>
                         </table>
+                    </div>
+                </div>
+                <hr class="divider">
+                <div class="trucks-container">
+                    <h3 class="subsection-title" style="margin-bottom: 10px;">🚚 車隊動態監理看板</h3>
+                    <div id="trucks-board" class="trucks-board">
+                        <div class="truck-card-idle">等待初始化...</div>
                     </div>
                 </div>
                 <hr class="divider">

@@ -3,6 +3,11 @@ let map;
 let markerClusterGroup;
 let stationMarkers = {};
 let truckMarkers = [];
+let truckMarkersObj = {};
+let activeRouteLines = {};
+let lastFetchTime = {};
+let cachedCoords = {};
+let activeTruckTargets = {};
 let autoPlayInterval = null;
 let rawStationsData = [];
 let currentSelectedDistrict = "ALL";
@@ -34,6 +39,8 @@ const mNetRevEl = document.getElementById("m-net-rev");
 const mBorrowsEl = document.getElementById("m-borrows");
 const mStockoutsEl = document.getElementById("m-stockouts");
 const mOverflowsEl = document.getElementById("m-overflows");
+const mCo2SavedEl = document.getElementById("m-co2-saved");
+const mCo2EmittedEl = document.getElementById("m-co2-emitted");
 const serviceLevelRing = document.getElementById("service-level-ring");
 const serviceLevelVal = document.getElementById("service-level-val");
 
@@ -288,6 +295,8 @@ function updateUI(state) {
     mBorrowsEl.textContent = state.metrics.total_borrows.toLocaleString();
     mStockoutsEl.textContent = state.metrics.stockouts.toLocaleString();
     mOverflowsEl.textContent = state.metrics.overflows.toLocaleString();
+    if (mCo2SavedEl) mCo2SavedEl.textContent = `${state.metrics.co2_saved.toFixed(1)} kg`;
+    if (mCo2EmittedEl) mCo2EmittedEl.textContent = `${state.metrics.co2_emitted.toFixed(1)} kg`;
 
     // 3. Service Level Ring
     const totalRequests = state.metrics.total_borrows + state.metrics.stockouts + state.metrics.overflows;
@@ -338,10 +347,21 @@ function updateUI(state) {
         markerClusterGroup.refreshClusters();
     }
 
+    // Clear previous active route polylines
+    Object.values(activeRouteLines).forEach(layers => {
+        if (Array.isArray(layers)) {
+            layers.forEach(layer => map.removeLayer(layer));
+        } else if (layers) {
+            map.removeLayer(layers);
+        }
+    });
+    activeRouteLines = {};
+
     // 6. Update Truck markers
     // Clear previous truck markers
     truckMarkers.forEach(m => map.removeLayer(m));
     truckMarkers = [];
+    truckMarkersObj = {};
 
     state.trucks.forEach(t => {
         let stateClass = "truck-dot";
@@ -368,11 +388,113 @@ function updateUI(state) {
         `);
         
         truckMarkers.push(marker);
+        truckMarkersObj[t.id] = marker;
+
+        // Fetch and draw road route for moving trucks
+        const targetStation = rawStationsData.find(s => s.sno === t.target_sno);
+        if (t.state !== "IDLE" && t.target_sno && targetStation) {
+            const targetLatLng = { lat: targetStation.lat, lng: targetStation.lng };
+            const startLatLng = [t.lat, t.lng];
+            const truckId = t.id;
+            
+            // Check if target changed to invalidate cache
+            if (activeTruckTargets[truckId] !== t.target_sno) {
+                activeTruckTargets[truckId] = t.target_sno;
+                delete cachedCoords[truckId];
+            }
+            
+            const now = Date.now();
+            const shouldFetch = !cachedCoords[truckId] || !lastFetchTime[truckId] || (now - lastFetchTime[truckId] > 4000);
+            
+            if (shouldFetch) {
+                // Instantly draw straight line synchronously as placeholder to prevent flickering
+                const placeholderCoords = [startLatLng, [targetLatLng.lat, targetLatLng.lng]];
+                drawRouteLine(truckId, placeholderCoords, t.state, targetLatLng);
+
+                lastFetchTime[truckId] = now;
+                fetch(`https://router.project-osrm.org/route/v1/driving/${t.lng},${t.lat};${targetLatLng.lng},${targetLatLng.lat}?overview=full&geometries=geojson`)
+                    .then(res => res.json())
+                    .then(data => {
+                        if (data.routes && data.routes.length > 0) {
+                            const routeCoords = data.routes[0].geometry.coordinates.map(c => [c[1], c[0]]);
+                            cachedCoords[truckId] = routeCoords;
+                            drawRouteLine(truckId, routeCoords, t.state, targetLatLng);
+                        } else {
+                            throw new Error("No route");
+                        }
+                    })
+                    .catch(err => {
+                        const lineCoords = [startLatLng, [targetLatLng.lat, targetLatLng.lng]];
+                        cachedCoords[truckId] = lineCoords;
+                        drawRouteLine(truckId, lineCoords, t.state, targetLatLng);
+                    });
+            } else if (cachedCoords[truckId]) {
+                const coords = [[t.lat, t.lng], ...cachedCoords[truckId].slice(1)];
+                drawRouteLine(truckId, coords, t.state, targetLatLng);
+            } else {
+                drawRouteLine(truckId, [startLatLng, [targetLatLng.lat, targetLatLng.lng]], t.state, targetLatLng);
+            }
+        } else {
+            // Reset target if truck becomes idle
+            delete activeTruckTargets[t.id];
+            delete cachedCoords[t.id];
+        }
     });
 
-    // 7. Render Alerts
+    // 7. Update Truck Dynamic Mission Board
+    const trucksBoard = document.getElementById("trucks-board");
+    if (trucksBoard) {
+        if (!state.trucks || state.trucks.length === 0) {
+            trucksBoard.innerHTML = `<div class="truck-card-idle">等待初始化...</div>`;
+        } else {
+            trucksBoard.innerHTML = state.trucks.map(t => {
+                let badgeText = "閒置中";
+                let badgeClass = "idle";
+                let destText = "無";
+                
+                if (t.state === "MOVING_TO_PICK") {
+                    badgeText = "前往載車";
+                    badgeClass = "pick";
+                    const targetStation = rawStationsData.find(s => s.sno === t.target_sno);
+                    destText = targetStation ? `${targetStation.name} (${t.target_sno})` : t.target_sno;
+                } else if (t.state === "MOVING_TO_DROP") {
+                    badgeText = "前往投放";
+                    badgeClass = "drop";
+                    const targetStation = rawStationsData.find(s => s.sno === t.target_sno);
+                    destText = targetStation ? `${targetStation.name} (${t.target_sno})` : t.target_sno;
+                }
+                
+                return `
+                    <div class="truck-mission-card" onclick="focusOnTruck(${t.id}, ${t.lat}, ${t.lng})">
+                        <div class="truck-card-header">
+                            <span class="truck-card-title">🚚 調度車隊 #${t.id}</span>
+                            <span class="truck-badge ${badgeClass}">${badgeText}</span>
+                        </div>
+                        <div class="truck-card-detail">
+                            <span>車上載運: <b>${t.bikes}</b> 輛</span>
+                            <span>任務量: <b>${t.action_count}</b> 輛</span>
+                        </div>
+                        <div class="truck-card-destination" title="${destText}">
+                            目的地: <span>${destText}</span>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        }
+    }
+
+    // 8. Render Alerts
     renderAlerts(state.alerts);
 }
+
+window.focusOnTruck = function(truckId, lat, lng) {
+    if (!map) return;
+    map.setView([lat, lng], 15);
+    const marker = truckMarkersObj[truckId];
+    if (marker) {
+        marker.openPopup();
+    }
+};
 
 function renderAlerts(alerts) {
     const board = document.getElementById("alerts-board");
@@ -547,6 +669,50 @@ function selectAndFocusStation(sno) {
         map.setView([sData.lat, sData.lng], 16);
         marker.openPopup();
     }
+}
+
+function drawRouteLine(truckId, coords, state, targetLatLng) {
+    if (activeRouteLines[truckId]) {
+        // Remove all layers
+        activeRouteLines[truckId].forEach(layer => map.removeLayer(layer));
+    }
+    
+    const color = state === "MOVING_TO_PICK" ? "#f97316" : "#06b6d4";
+    
+    // 1. Draw bottom glow line
+    const glowLine = L.polyline(coords, {
+        color: color,
+        weight: 7,
+        opacity: 0.25
+    }).addTo(map);
+
+    // 2. Draw top dashed line
+    const routeLine = L.polyline(coords, {
+        color: color,
+        weight: 3,
+        opacity: 0.95,
+        dashArray: '6, 6'
+    }).addTo(map);
+    
+    const layers = [glowLine, routeLine];
+    
+    // 3. Draw destination target marker highlight
+    if (targetLatLng) {
+        const destHighlight = L.circleMarker([targetLatLng.lat, targetLatLng.lng], {
+            radius: 8,
+            color: color,
+            fillColor: color,
+            fillOpacity: 0.5,
+            weight: 2,
+            className: 'pulsing-target'
+        }).addTo(map);
+        
+        destHighlight.bindTooltip(`🚚 車隊 #${truckId} 任務站點`, { permanent: false, direction: 'top' });
+        layers.push(destHighlight);
+    }
+    
+    // Store all layers to clear them later
+    activeRouteLines[truckId] = layers;
 }
 
 // Initialize on Load

@@ -91,6 +91,7 @@ def step_simulation(config: StepConfig):
             
         # Format metrics nicely
         net_revenue = simulator_instance.metrics["revenue"] - simulator_instance.metrics["relocation_cost"] - simulator_instance.metrics["rewards_paid"]
+        co2_emitted = simulator_instance.metrics["distance_traveled"] * 0.25
         
         return {
             "current_time": simulator_instance.current_time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -104,7 +105,9 @@ def step_simulation(config: StepConfig):
                 "relocation_cost": round(simulator_instance.metrics["relocation_cost"], 1),
                 "rewards_paid": round(simulator_instance.metrics["rewards_paid"], 1),
                 "net_revenue": round(net_revenue, 1),
-                "distance_traveled": round(simulator_instance.metrics["distance_traveled"], 1)
+                "distance_traveled": round(simulator_instance.metrics["distance_traveled"], 1),
+                "co2_saved": round(simulator_instance.metrics["co2_saved"], 1),
+                "co2_emitted": round(co2_emitted, 1)
             },
             "stations": stations_data,
             "trucks": trucks_data,

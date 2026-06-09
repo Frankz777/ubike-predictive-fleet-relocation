@@ -71,7 +71,8 @@ class YouBikeSimulator:
             "revenue": 0.0,
             "relocation_cost": 0.0,
             "rewards_paid": 0.0,
-            "distance_traveled": 0.0
+            "distance_traveled": 0.0,
+            "co2_saved": 0.0
         }
         
         # Net flow recording history for lags (hourly interval aggregation)
@@ -162,6 +163,12 @@ class YouBikeSimulator:
                 station["bikes"] += 1
                 self.metrics["revenue"] += trip["revenue"]
                 self.metrics["rewards_paid"] += trip["return_reward"]
+                
+            # Accumulate CO2 saved from self-relocation incentives
+            if trip.get("return_reward", 0.0) > 0.0:
+                self.metrics["co2_saved"] += 0.3  # 300g CO2 saved per rewarded return
+            if trip.get("rent_multiplier", 1.0) < 1.0:
+                self.metrics["co2_saved"] += 0.15 # 150g CO2 saved per discounted rent
                 
             # Log inflow history
             hour_key = trip["end_time"].hour
@@ -336,7 +343,8 @@ class YouBikeSimulator:
                     "end_time": end_time,
                     "end_sno": dest_sno,
                     "revenue": revenue,
-                    "return_reward": reward
+                    "return_reward": reward,
+                    "rent_multiplier": multiplier
                 })
                 
             # Log outflow history
